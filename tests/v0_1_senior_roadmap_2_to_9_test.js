@@ -146,6 +146,39 @@ async function run() {
   assert.ok(formRes.issues.some(i => i.code === 'ITS-FORM-003'));
   assert.match(formRes.contextSummary, /Список/);
 
+  // EDT uses lower-case attribute containers and may spell the flag ManualQuery.
+  const edtForm = mainTable => `<Form xmlns="http://g5.1c.ru/v8/dt/form">
+    <attributes><name>Entries</name><types>cfg:DynamicList</types>
+      <settings><ManualQuery>true</ManualQuery>${mainTable ? '<MainTable>Catalog.Items</MainTable>' : ''}</settings>
+    </attributes>
+  </Form>`;
+  const edtMissing = inspectManagedForm({ formXml: edtForm(false) });
+  assert.equal(edtMissing.recognized, true);
+  assert.deepEqual(edtMissing.issues.map(i => [i.code, i.elementOrMethod]), [['ITS-FORM-001', 'Entries']]);
+
+  const edtClean = inspectManagedForm({ formXml: edtForm(true) });
+  assert.equal(edtClean.recognized, true);
+  assert.deepEqual(edtClean.issues, []);
+  for (const handler of ['EntriesOnActivateRow', 'СписокПриАктивизацииСтроки']) {
+    const clientModule = [
+      '&НаКлиенте',
+      `Процедура ${handler}(Элемент)`,
+      '    RefreshEntries();',
+      'КонецПроцедуры',
+      '&НаСервере',
+      'Процедура RefreshEntries()',
+      '    CurrentItems = ЭтаФорма.Entries;',
+      'КонецПроцедуры',
+    ].join('\n');
+    const direct = inspectManagedForm({ formXml: edtForm(true), moduleCode: clientModule.join('\n') });
+    assert.equal(direct.recognized, true);
+    assert.deepEqual(direct.issues.map(i => [i.code, i.line]), [['ITS-FORM-002', 3]]);
+    clientModule[2] = '    CurrentRow = 1;';
+    const local = inspectManagedForm({ formXml: edtForm(true), moduleCode: clientModule.join('\n') });
+    assert.equal(local.recognized, true);
+    assert.deepEqual(local.issues, []);
+  }
+
   // 3. Persistent Disk Cache for MetadataScanner
   const { MetadataScanner } = require(path.join(ROOT, 'out/metadataScanner'));
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bsl-roadmap-'));
