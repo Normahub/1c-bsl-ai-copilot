@@ -208,6 +208,32 @@ function createDiagnosticCollection() {
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function runTests() {
+    // ITS-QUERY-009: a nested query cannot order its parent or a sibling.
+    {
+        const topLines = code => StandardsChecker.auditCode(code)
+            .filter(issue => issue.rule === 'ITS-QUERY-009' && issue.severity === 'warning')
+            .map(issue => issue.line);
+        const inner = 'SELECT TOP 2 Ref FROM Catalog.Items';
+        const ordered = inner + ' ORDER BY Ref';
+        assert.deepEqual(topLines(`SELECT TOP 1 Ref FROM (${ordered}) AS Items`), [1]);
+        assert.deepEqual(topLines(`SELECT Ref FROM (\n${inner}) AS Items ORDER BY Ref`), [2]);
+        assert.deepEqual(topLines(`SELECT TOP 1 Ref FROM (${ordered}) AS Items ORDER BY Ref`), []);
+        assert.deepEqual(topLines(`SELECT Ref FROM (${ordered}) AS A, (\n${inner}) AS B`), [2]);
+        assert.deepEqual(topLines(`SELECT Ref FROM (\n${ordered}) AS Items`), []);
+        assert.deepEqual(topLines(`SELECT TOP 1 "ORDER BY ()" FROM Catalog.Items // ORDER BY Ref`), [1]);
+        assert.deepEqual(topLines(`SELECT Ref FROM Catalog.Items;\n${inner}`), [2]);
+
+        assert.deepEqual(topLines(`${inner} WHERE Ref = &AutoOrder`), [1]);
+        assert.deepEqual(topLines('ВЫБРАТЬ ПЕРВЫЕ 5 Т.Автоупорядочивание ИЗ Т'), [1]);
+        assert.deepEqual(topLines(`${inner} WHERE Ref = &AutoOrder ORDER BY Ref`), []);
+
+        const bsl = 'Запрос = Новый Запрос;\nЗапрос.Текст = "ВЫБРАТЬ Ссылка ИЗ (\n' +
+            '|ВЫБРАТЬ РАЗЛИЧНЫЕ ПЕРВЫЕ 2 Ссылка ИЗ Справочник.Товары) КАК Т\n' +
+            '|УПОРЯДОЧИТЬ ПО Ссылка";';
+        assert.deepEqual(topLines(bsl), [3]);
+        assert.deepEqual(topLines(bsl.replace('Товары)', 'Товары АВТОУПОРЯДОЧИВАНИЕ)')), []);
+    }
+
     // 1. Debounce coalescing + LRU version cache + language refresh with 0 re-audits + disposal cleanup
     {
         const collection = createDiagnosticCollection();
