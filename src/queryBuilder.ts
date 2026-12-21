@@ -80,6 +80,33 @@ function skipBalancedParens(text: string, fromIdx: number): number {
     return i;
 }
 
+/** Parentheses and semicolons in literals are already masked by queryExecutable. */
+function unorderedTopLine(text: string): number | undefined {
+    const topRe = /(?<![.&А-Яа-яЁёA-Za-z0-9_])(?:ВЫБРАТЬ|SELECT)\s+(?:(?:РАЗРЕШЕННЫЕ|ALLOWED|РАЗЛИЧНЫЕ|DISTINCT)\s+)*(?:ПЕРВЫЕ|TOP)\s+\d+(?![А-Яа-яЁёA-Za-z0-9_])/i;
+    const orderRe = /(?<![.&А-Яа-яЁёA-Za-z0-9_])(?:УПОРЯДОЧИТЬ\s+ПО|ORDER\s+BY|АВТОУПОРЯДОЧИВАНИЕ|AUTOORDER)(?![А-Яа-яЁёA-Za-z0-9_])/i;
+    type Scope = { top?: number; ordered: boolean };
+    const parents: Scope[] = [];
+    let scope: Scope = { ordered: false };
+    let first = Infinity;
+    // Inspect each run of text once. An ordering clause belongs only to its own scope.
+    for (const part of text.matchAll(/[();]|[^();]+/g)) {
+        const token = part[0];
+        if (token === '(') {
+            parents.push(scope);
+            scope = { ordered: false };
+        } else if (token === ')' || token === ';') {
+            if (scope.top !== undefined && !scope.ordered) first = Math.min(first, scope.top);
+            scope = token === ')' ? parents.pop()! : { ordered: false };
+        } else {
+            const top = topRe.exec(token);
+            if (top) scope.top ??= part.index + top.index;
+            if (orderRe.test(token)) scope.ordered = true;
+        }
+    }
+    if (scope.top !== undefined && !scope.ordered) first = Math.min(first, scope.top);
+    return first === Infinity ? undefined : text.slice(0, first).split('\n').length;
+}
+
 export class QueryBuilder {
     /**
      * Inspects 1C query text for performance anti-patterns according to ITS standards.
@@ -269,18 +296,15 @@ export class QueryBuilder {
         }
 
         // 9. Anti-pattern: SELECT TOP / ВЫБРАТЬ ПЕРВЫЕ without ORDER BY / УПОРЯДОЧИТЬ ПО
-        const topRe = /(?:^|[^А-Яа-яЁёA-Za-z0-9_])(?:ВЫБРАТЬ|SELECT)\s+(?:(?:РАЗРЕШЕННЫЕ|ALLOWED|РАЗЛИЧНЫЕ|DISTINCT)\s+)*(?:ПЕРВЫЕ|TOP)\s+\d+(?=$|[^А-Яа-яЁёA-Za-z0-9_])/i;
-        const orderRe = /(?:^|[^А-Яа-яЁёA-Za-z0-9_])(?:УПОРЯДОЧИТЬ\s+ПО|ORDER\s+BY|АВТОУПОРЯДОЧИВАНИЕ|AUTOORDER)(?=$|[^А-Яа-яЁёA-Za-z0-9_])/i;
-        for (const stmt of statements) {
-            if (topRe.test(stmt) && !orderRe.test(stmt)) {
-                issues.push({
-                    code: 'ITS-QUERY-009',
-                    severity: 'warning',
-                    message: 'Запрос использует ВЫБРАТЬ ПЕРВЫЕ (SELECT TOP) без УПОРЯДОЧИТЬ ПО — порядок возвращаемых строк не гарантирован.',
-                    recommendation: 'Добавьте УПОРЯДОЧИТЬ ПО <Поле> (или АВТОУПОРЯДОЧИВАНИЕ), чтобы выборка была детерминированной.'
-                });
-                break;
-            }
+        const line = unorderedTopLine(queryText);
+        if (line !== undefined) {
+            issues.push({
+                code: 'ITS-QUERY-009',
+                line,
+                severity: 'warning',
+                message: 'Запрос использует ВЫБРАТЬ ПЕРВЫЕ (SELECT TOP) без УПОРЯДОЧИТЬ ПО — порядок возвращаемых строк не гарантирован.',
+                recommendation: 'Добавьте УПОРЯДОЧИТЬ ПО <Поле> (или АВТОУПОРЯДОЧИВАНИЕ), чтобы выборка была детерминированной.'
+            });
         }
 
         return result();
